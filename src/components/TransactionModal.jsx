@@ -6,6 +6,7 @@ import { X, ArrowDownLeft, ArrowUpRight, Wallet, Tag, FileText } from 'lucide-re
 import Select from './Select'
 import { CategoryIcon } from './CategoryIcon'
 import DatePicker from './DatePicker'
+import ReceiptScanner, { ScanEntryButton } from './ReceiptScanner'
 import { todayStr } from '../lib/utils'
 
 export default function TransactionModal({ onClose, onSaved, editData }) {
@@ -18,6 +19,7 @@ export default function TransactionModal({ onClose, onSaved, editData }) {
   const [date, setDate] = useState(editData?.date || todayStr())
   const [categories, setCategories] = useState([])
   const [loading, setLoading] = useState(false)
+  const [showScanner, setShowScanner] = useState(false)
 
   useEffect(() => {
     loadCategories()
@@ -71,6 +73,16 @@ export default function TransactionModal({ onClose, onSaved, editData }) {
 
   const displayAmount = amount ? parseInt(amount).toLocaleString('id-ID') : ''
 
+  // Mode scan struk: form manual tetap tersimpan, kembali ke sini saat scanner ditutup
+  if (showScanner) {
+    return (
+      <ReceiptScanner
+        onBack={() => setShowScanner(false)}
+        onSaved={() => { onSaved(); onClose() }}
+      />
+    )
+  }
+
   return (
     <div className="modal-backdrop" onClick={e => e.target === e.currentTarget && onClose()}>
       <div className="modal">
@@ -78,6 +90,8 @@ export default function TransactionModal({ onClose, onSaved, editData }) {
           <h2 className="modal-title" style={{ margin: 0 }}>{editData ? 'Edit Transaksi' : 'Tambah Transaksi'}</h2>
           <button className="btn btn-icon btn-ghost" onClick={onClose}><X size={16} /></button>
         </div>
+
+        {!editData && <ScanEntryButton onClick={() => setShowScanner(true)} />}
 
         <form onSubmit={handleSave}>
           <div className="form-group">
