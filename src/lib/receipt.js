@@ -88,6 +88,7 @@ export async function scanReceipt({ base64, mime }, categories, signal) {
     throw new Error('Fitur scan hanya jalan di versi yang sudah di-deploy ke Vercel (atau lewat "vercel dev").')
   }
   if (res.status === 413) throw new Error('Foto terlalu besar. Coba foto ulang dengan resolusi lebih kecil.')
+  if (json?.detail) console.error('[scan-receipt]', json.detail)
   if (!res.ok) throw new Error(json?.error || `Gagal memindai struk (${res.status})`)
   return json
 }

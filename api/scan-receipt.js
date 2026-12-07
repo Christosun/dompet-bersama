@@ -3,14 +3,16 @@
 //
 // Environment variable (Vercel → Settings → Environment Variables):
 //   GEMINI_API_KEY   (wajib)  kunci dari https://aistudio.google.com/apikey
-//   GEMINI_MODEL     (opsional) default: gemini-2.5-flash
+//   GEMINI_MODEL     (opsional) paksa model tertentu, dicoba paling dulu
 // VITE_SUPABASE_URL & VITE_SUPABASE_ANON_KEY sudah ada, dipakai ulang untuk cek login.
 
 export const config = { maxDuration: 30 }
 
 const SUPABASE_URL = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL
 const SUPABASE_KEY = process.env.SUPABASE_ANON_KEY || process.env.VITE_SUPABASE_ANON_KEY
-const MODELS = [...new Set([process.env.GEMINI_MODEL || 'gemini-2.5-flash', 'gemini-2.5-flash-lite'])]
+// Model lama (2.5) sudah dipensiunkan Google. Jika semua gagal 404, server mencari model Flash yang tersedia sendiri.
+const PREFERRED = [...new Set([process.env.GEMINI_MODEL, 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-3.5-flash'].filter(Boolean))]
+const GEMINI_BASE = 'https://generativelanguage.googleapis.com/v1beta'
 const ALLOWED_MIME = ['image/jpeg', 'image/png', 'image/webp']
 const MAX_BASE64 = 4_000_000
 
@@ -79,8 +81,24 @@ async function verifyUser(token) {
   } catch { return false }
 }
 
+const modelVersion = n => parseFloat((n.match(/gemini-(\d+(?:\.\d+)?)/) || [])[1] || 0)
+
+async function discoverModels(apiKey, signal) {
+  try {
+    const r = await fetch(`${GEMINI_BASE}/models?pageSize=200`, { headers: { 'x-goog-api-key': apiKey }, signal })
+    if (!r.ok) return []
+    const { models = [] } = await r.json()
+    return models
+      .filter(m => (m.supportedGenerationMethods || []).includes('generateContent'))
+      .map(m => String(m.name).replace(/^models\//, ''))
+      .filter(n => /^gemini-\d+(\.\d+)?-flash(-lite)?$/.test(n))
+      .sort((a, b) => (b.includes('lite') - a.includes('lite')) || modelVersion(b) - modelVersion(a))
+      .slice(0, 4)
+  } catch { return [] }
+}
+
 async function callGemini(model, apiKey, body, signal) {
-  return fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
+  return fetch(`${GEMINI_BASE}/models/${model}:generateContent`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
     body: JSON.stringify(body),
@@ -122,30 +140,56 @@ export default async function handler(req, res) {
 
   const ctrl = new AbortController()
   const timer = setTimeout(() => ctrl.abort(), 25000)
+  const tried = new Set()
   let parsed = null
   let usedModel = null
   let lastStatus = 0
+  let lastMsg = ''
+  let keyRejected = false
 
-  try {
-    for (const model of MODELS) {
+  async function attempt(models) {
+    for (const model of models) {
+      if (tried.has(model)) continue
+      tried.add(model)
       let r
       try { r = await callGemini(model, apiKey, body, ctrl.signal) }
-      catch (e) { if (e.name === 'AbortError') break; lastStatus = 503; continue }
+      catch (e) {
+        if (e.name === 'AbortError') return
+        lastStatus = 503; lastMsg = String(e.message); continue
+      }
       lastStatus = r.status
       if (!r.ok) {
-        if ([404, 429, 500, 503].includes(r.status)) continue
-        break
+        lastMsg = (await r.text().catch(() => '')).slice(0, 400)
+        console.error('[scan-receipt]', model, r.status, lastMsg)
+        if (r.status === 401 || r.status === 403 || /API key not valid|API_KEY_INVALID/i.test(lastMsg)) { keyRejected = true; return }
+        continue // 404 (model pensiun), 429, 5xx, atau 400 khusus model: coba model berikutnya
       }
-      const data = await r.json()
+      const data = await r.json().catch(() => null)
       const text = data?.candidates?.[0]?.content?.parts?.map(p => p.text || '').join('') || ''
-      try { parsed = JSON.parse(text); usedModel = model; break } catch { lastStatus = 502 }
+      try { parsed = JSON.parse(text); usedModel = model; return }
+      catch {
+        lastStatus = 502
+        lastMsg = data?.promptFeedback?.blockReason ? `Diblokir: ${data.promptFeedback.blockReason}` : 'Respons AI bukan JSON'
+        console.error('[scan-receipt]', model, lastMsg)
+      }
+    }
+  }
+
+  try {
+    await attempt(PREFERRED)
+    if (!parsed && !keyRejected && !ctrl.signal.aborted && lastStatus !== 429) {
+      await attempt(await discoverModels(apiKey, ctrl.signal))
     }
   } finally { clearTimeout(timer) }
 
   if (!parsed) {
-    if (lastStatus === 429) return res.status(429).json({ error: 'Kuota AI gratis sedang penuh. Coba lagi sebentar, atau besok.' })
+    if (keyRejected) return res.status(500).json({ error: 'API key Gemini ditolak. Periksa nilai GEMINI_API_KEY di Vercel lalu Redeploy.', detail: `${lastStatus}: ${lastMsg}` })
+    if (lastStatus === 429) return res.status(429).json({ error: 'Kuota AI gratis sedang penuh. Coba lagi sebentar, atau besok.', detail: lastMsg })
     if (ctrl.signal.aborted) return res.status(504).json({ error: 'Pemindaian terlalu lama. Coba lagi dengan foto yang lebih jelas.' })
-    return res.status(502).json({ error: 'AI belum bisa membaca struk ini. Coba foto ulang atau input manual.' })
+    return res.status(502).json({
+      error: 'AI belum bisa membaca struk ini. Coba foto ulang atau input manual.',
+      detail: `${lastStatus}: ${lastMsg}`,
+    })
   }
 
   if (!parsed.is_receipt) {
