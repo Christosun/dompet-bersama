@@ -2,7 +2,9 @@
    RECEIPT SCANNER
 ══════════════════════════════ */
 
-.rs-modal { max-width: 520px; }
+/* Pergantian tampilan di dalam modal yang sama: hanya isi yang memudar halus */
+.rs-view { animation: rsViewIn 0.18s ease both; }
+@keyframes rsViewIn { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
 .rs-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 18px; }
 .rs-sub { font-size: 12.5px; color: var(--text-muted); margin-top: 3px; }
 .rs-full { width: 100%; justify-content: center; margin-top: 10px; }
@@ -193,6 +195,6 @@
 
 @media (prefers-reduced-motion: reduce) {
   .rs-scan-line { animation: none; transform: translateY(-50%); }
-  .rs-row, .rs-status span, .rs-zoom { animation: none; }
+  .rs-view, .rs-row, .rs-status span, .rs-zoom { animation: none; }
   .rs-entry, .rs-drop, .rs-add, .rs-thumb { transition: none; }
 }

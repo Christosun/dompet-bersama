@@ -40,7 +40,7 @@ export function ScanEntryButton({ onClick }) {
 
 /**
  * Props:
- *  onBack()   kembali / tutup tanpa menyimpan
+ *  onBack()   kembali ke form manual (dirender di dalam .modal milik TransactionModal)
  *  onSaved()  dipanggil setelah transaksi tersimpan
  */
 export default function ReceiptScanner({ onBack, onSaved }) {
@@ -253,9 +253,11 @@ export default function ReceiptScanner({ onBack, onSaved }) {
 
   const pick = e => { handleFile(e.target.files?.[0]); e.target.value = '' }
 
-  return createPortal(
-    <div className="modal-backdrop" onClick={e => e.target === e.currentTarget && step === 'pick' && onBack()}>
-      <div className="modal rs-modal" role="dialog" aria-label="Scan struk belanja">
+  // Tanpa backdrop/modal sendiri: dirender di dalam modal milik TransactionModal,
+  // jadi berpindah tampilan tidak membuat layar berkedip.
+  return (
+    <>
+      <div className="rs-view" role="group" aria-label="Scan struk belanja">
         <div className="rs-head">
           <div className="rs-head-txt">
             <h2 className="modal-title" style={{ margin: 0 }}>Scan Struk</h2>
@@ -409,13 +411,13 @@ export default function ReceiptScanner({ onBack, onSaved }) {
         )}
       </div>
 
-      {zoom && preview && (
+      {zoom && preview && createPortal(
         <div className="rs-zoom" onClick={() => setZoom(false)} role="dialog" aria-label="Foto struk">
           <img src={preview} alt="Foto struk" />
           <button type="button" className="btn btn-icon btn-ghost rs-zoom-x" aria-label="Tutup"><X size={16} /></button>
-        </div>
+        </div>,
+        document.body
       )}
-    </div>,
-    document.body
+    </>
   )
 }

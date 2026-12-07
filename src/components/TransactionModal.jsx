@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import { supabase } from '../lib/supabase'
 import { useAuth } from '../contexts/AuthContext'
 import { useToast } from '../contexts/ToastContext'
@@ -20,6 +20,14 @@ export default function TransactionModal({ onClose, onSaved, editData }) {
   const [categories, setCategories] = useState([])
   const [loading, setLoading] = useState(false)
   const [showScanner, setShowScanner] = useState(false)
+  const [switched, setSwitched] = useState(false) // animasi isi hanya setelah berpindah tampilan, bukan saat modal pertama dibuka
+  const modalRef = useRef(null)
+
+  function toggleScanner(on) {
+    setSwitched(true)
+    setShowScanner(on)
+    if (modalRef.current) modalRef.current.scrollTop = 0
+  }
 
   useEffect(() => {
     loadCategories()
@@ -73,25 +81,22 @@ export default function TransactionModal({ onClose, onSaved, editData }) {
 
   const displayAmount = amount ? parseInt(amount).toLocaleString('id-ID') : ''
 
-  // Mode scan struk: form manual tetap tersimpan, kembali ke sini saat scanner ditutup
-  if (showScanner) {
-    return (
-      <ReceiptScanner
-        onBack={() => setShowScanner(false)}
-        onSaved={() => { onSaved(); onClose() }}
-      />
-    )
-  }
-
   return (
-    <div className="modal-backdrop" onClick={e => e.target === e.currentTarget && onClose()}>
-      <div className="modal">
+    <div className="modal-backdrop" onClick={e => e.target === e.currentTarget && !showScanner && onClose()}>
+      <div className="modal" ref={modalRef}>
+        {showScanner ? (
+          <ReceiptScanner
+            onBack={() => toggleScanner(false)}
+            onSaved={() => { onSaved(); onClose() }}
+          />
+        ) : (
+        <div className={switched ? 'rs-view' : undefined}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 20 }}>
           <h2 className="modal-title" style={{ margin: 0 }}>{editData ? 'Edit Transaksi' : 'Tambah Transaksi'}</h2>
           <button className="btn btn-icon btn-ghost" onClick={onClose}><X size={16} /></button>
         </div>
 
-        {!editData && <ScanEntryButton onClick={() => setShowScanner(true)} />}
+        {!editData && <ScanEntryButton onClick={() => toggleScanner(true)} />}
 
         <form onSubmit={handleSave}>
           <div className="form-group">
@@ -159,6 +164,8 @@ export default function TransactionModal({ onClose, onSaved, editData }) {
             </button>
           </div>
         </form>
+        </div>
+        )}
       </div>
     </div>
   )
