@@ -300,7 +300,22 @@ export default function Dashboard() {
       )}
 
       {/* Charts */}
-      <div className="grid-2" style={{ marginBottom: 24 }}>
+      <div className="grid-2" style={{ marginBottom: 24 }}>  
+        <div className="card">
+          <div className="section-title"><PieChartIcon size={12} /> Pengeluaran per Kategori</div>
+          <div style={{ minHeight: 232, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+          {loading ? <SkeletonDonut /> :
+              pieData.length === 0 ? (
+                <div className="empty-state" style={{ padding: 0 }}>
+                  <div className="icon"><PieChartIcon size={36} strokeWidth={1.2} /></div>
+                  <p>Belum ada pengeluaran</p>
+                </div>
+              ) : (
+                <CategoryDonut data={pieData} maxItems={6} />
+              )
+            }
+          </div>
+        </div>
         <div className="card">
           <div className="section-title"><BarChart2 size={12} /> Tren Harian</div>
           {loading ? <SkeletonChart /> :
@@ -318,22 +333,6 @@ export default function Dashboard() {
               </ResponsiveContainer>
             )
           }
-        </div>
-
-        <div className="card">
-          <div className="section-title"><PieChartIcon size={12} /> Pengeluaran per Kategori</div>
-          <div style={{ minHeight: 232, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-          {loading ? <SkeletonDonut /> :
-              pieData.length === 0 ? (
-                <div className="empty-state" style={{ padding: 0 }}>
-                  <div className="icon"><PieChartIcon size={36} strokeWidth={1.2} /></div>
-                  <p>Belum ada pengeluaran</p>
-                </div>
-              ) : (
-                <CategoryDonut data={pieData} maxItems={6} />
-              )
-            }
-          </div>
         </div>
       </div>
 

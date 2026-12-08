@@ -385,6 +385,22 @@ export default function Reports() {
           {/* Daily bar + pie */}
           <div className="grid-2 stack-md">
             <div className="card">
+              <div style={{ display: 'flex', alignItems: 'center', minHeight: 36, marginBottom: 14 }}>
+                <div className="section-title" style={{ margin: 0 }}><PieChartIcon size={12} /> Komposisi Pengeluaran</div>
+              </div>
+
+              <div style={{ minHeight: 232, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+              {pieData.length === 0 ? (
+                <div className="empty-state" style={{ padding: 0 }}>
+                  <div className="icon"><PieChartIcon size={36} strokeWidth={1.2} /></div>
+                  <p>Belum ada pengeluaran</p>
+                </div>
+              ) : (
+                <CategoryDonut data={pieData} maxItems={6} />
+              )}
+              </div>
+            </div>
+            <div className="card">
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap', minHeight: 36, marginBottom: 14 }}>
                 <div className="section-title" style={{ margin: 0 }}><BarChart2 size={12} /> Aktivitas Harian</div>
                 <div className="type-toggle" style={{ minWidth: 0 }}>
@@ -435,23 +451,6 @@ export default function Reports() {
                   <Legend wrapperStyle={{ fontSize: 11, color: 'var(--text-muted)' }} />
                 </BarChart>
               </ResponsiveContainer>
-            </div>
-
-            <div className="card">
-              <div style={{ display: 'flex', alignItems: 'center', minHeight: 36, marginBottom: 14 }}>
-                <div className="section-title" style={{ margin: 0 }}><PieChartIcon size={12} /> Komposisi Pengeluaran</div>
-              </div>
-
-              <div style={{ minHeight: 232, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-              {pieData.length === 0 ? (
-                <div className="empty-state" style={{ padding: 0 }}>
-                  <div className="icon"><PieChartIcon size={36} strokeWidth={1.2} /></div>
-                  <p>Belum ada pengeluaran</p>
-                </div>
-              ) : (
-                <CategoryDonut data={pieData} maxItems={6} />
-              )}
-              </div>
             </div>
           </div>
 
