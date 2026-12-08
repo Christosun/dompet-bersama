@@ -125,7 +125,7 @@
 .rs-row-items {
   grid-column: 1 / -1; padding: 0 4px;
   font-size: 11.5px; line-height: 1.45; color: var(--text-muted);
-  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+  display: -webkit-box; -webkit-line-clamp: 2; line-clamp:2; -webkit-box-orient: vertical; overflow: hidden;
 }
 .rs-empty { padding: 18px; text-align: center; font-size: 13px; color: var(--text-muted); border: 1px dashed var(--border); border-radius: 12px; }
 
