@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import {
   X, Camera, ImagePlus, ScanLine, Sparkles, Store, Trash2, Plus,
-  AlertTriangle, CheckCircle, RotateCcw, Wallet, Tag, ShieldCheck,
+  AlertTriangle, CheckCircle, RotateCcw, ShieldCheck,
 } from 'lucide-react'
 import { supabase } from '../lib/supabase'
 import { useAuth } from '../contexts/AuthContext'
@@ -19,10 +19,11 @@ const STATUS = [
   'Membaca struk…',
   'Mengenali item belanja…',
   'Mengelompokkan ke kategori…',
-  'Menghitung total…',
+  'Memeriksa total…',
 ]
 
 const fmt = v => (v ? parseInt(String(v).replace(/\D/g, '') || '0', 10).toLocaleString('id-ID') : '')
+const netOf = i => Math.max((Number(i.price) || 0) - (Number(i.discount) || 0), 0)
 
 /** Tombol masuk, dipakai di TransactionModal */
 export function ScanEntryButton({ onClick }) {
@@ -59,8 +60,8 @@ export default function ReceiptScanner({ onBack, onSaved }) {
   const [merchant, setMerchant] = useState('')
   const [date, setDate] = useState(todayStr())
   const [strukTotal, setStrukTotal] = useState(0)
-  const [adjusted, setAdjusted] = useState(false)
-  const [rows, setRows] = useState([])
+  const [itemCount, setItemCount] = useState(null)
+  const [items, setItems] = useState([]) // { key, name, price, discount, categoryId }
   const [includeItems, setIncludeItems] = useState(true)
   const [saving, setSaving] = useState(false)
 
@@ -98,7 +99,7 @@ export default function ReceiptScanner({ onBack, onSaved }) {
   useEffect(() => {
     if (step !== 'scanning') return
     setStatusIdx(0)
-    const t = setInterval(() => setStatusIdx(i => Math.min(i + 1, STATUS.length - 1)), 2200)
+    const t = setInterval(() => setStatusIdx(i => Math.min(i + 1, STATUS.length - 1)), 2600)
     return () => clearInterval(t)
   }, [step])
 
@@ -130,11 +131,31 @@ export default function ReceiptScanner({ onBack, onSaved }) {
     icon: <CategoryIcon icon={c.icon} size={15} color={c.color} />,
   })), [categories])
 
-  const sum = rows.reduce((s, r) => s + (Number(r.amount) || 0), 0)
+  /* ── Kelompokkan item per kategori (dihitung di sini, bukan oleh AI) ── */
+  const groups = useMemo(() => {
+    const map = new Map()
+    items.forEach(it => {
+      const id = it.categoryId || ''
+      if (!map.has(id)) map.set(id, [])
+      map.get(id).push(it)
+    })
+    const order = id => (id === '' ? -1 : categories.findIndex(c => c.id === id))
+    return [...map.entries()]
+      .sort((a, b) => order(a[0]) - order(b[0]))
+      .map(([id, list]) => ({
+        id,
+        cat: catMap[id] || null,
+        items: list,
+        gross: list.reduce((s, i) => s + (Number(i.price) || 0), 0),
+        discount: list.reduce((s, i) => s + (Number(i.discount) || 0), 0),
+        total: list.reduce((s, i) => s + netOf(i), 0),
+      }))
+  }, [items, categories, catMap])
+
+  const sum = items.reduce((s, i) => s + netOf(i), 0)
   const diff = strukTotal - sum
-  const valid = rows.length > 0 && rows.every(r => r.categoryId && Number(r.amount) > 0)
-  const barData = rows.filter(r => r.categoryId && Number(r.amount) > 0)
-    .map(r => ({ key: r.key, amount: Number(r.amount), color: catMap[r.categoryId]?.color || '#6b7280', name: catMap[r.categoryId]?.name }))
+  const valid = items.length > 0 && items.every(i => i.categoryId && netOf(i) > 0)
+  const barData = groups.filter(g => g.id && g.total > 0)
 
   /* ── Aksi ── */
   async function requestClose() {
@@ -174,9 +195,13 @@ export default function ReceiptScanner({ onBack, onSaved }) {
       const future = r.date && r.date > todayStr()
       setDate(r.date && !future ? r.date : todayStr())
       setStrukTotal(r.total || 0)
-      setAdjusted(!!r.adjusted)
-      setRows(r.allocations.map(a => ({
-        key: ++keyRef.current, categoryId: a.category_id, amount: String(a.amount), items: a.items || '',
+      setItemCount(r.itemCount || null)
+      setItems((r.items || []).map(i => ({
+        key: ++keyRef.current,
+        name: i.name || '',
+        price: Number(i.price) || 0,
+        discount: Number(i.discount) || 0,
+        categoryId: i.category_id || '',
       })))
       setStep('review')
     } catch (e) {
@@ -192,46 +217,47 @@ export default function ReceiptScanner({ onBack, onSaved }) {
   }
 
   function retake() {
-    setRows([]); setError(''); setStep('pick')
+    setItems([]); setError(''); setStep('pick')
   }
 
-  const updateRow = (key, patch) => setRows(rs => rs.map(r => (r.key === key ? { ...r, ...patch } : r)))
-  const removeRow = key => setRows(rs => rs.filter(r => r.key !== key))
-  const addRow = () => setRows(rs => [...rs, { key: ++keyRef.current, categoryId: '', amount: '', items: '' }])
+  const updateItem = (key, patch) => setItems(rs => rs.map(r => (r.key === key ? { ...r, ...patch } : r)))
+  const removeItem = key => setItems(rs => rs.filter(r => r.key !== key))
+  const addItem = (init = {}) => setItems(rs => [...rs, { key: ++keyRef.current, name: '', price: 0, discount: 0, categoryId: '', ...init }])
 
-  function matchTotal() {
-    if (!rows.length || diff === 0) return
-    let idx = 0
-    rows.forEach((r, i) => { if ((Number(r.amount) || 0) > (Number(rows[idx].amount) || 0)) idx = i })
-    const next = (Number(rows[idx].amount) || 0) + diff
-    if (next <= 0) { toast.warning('Selisih terlalu besar untuk disesuaikan otomatis'); return }
-    updateRow(rows[idx].key, { amount: String(next) })
+  // Mengubah harga bersih: diskon tetap, harga asli menyesuaikan
+  const setNet = (it, raw) => {
+    const net = parseInt(String(raw).replace(/\D/g, '') || '0', 10)
+    updateItem(it.key, { price: net + (Number(it.discount) || 0) })
+  }
+
+  function addDiffAsItem() {
+    if (diff <= 0) return
+    const other = categories.find(c => c.name.trim().toLowerCase() === 'lainnya')
+    addItem({ name: 'Selisih (belum terbaca)', price: diff, categoryId: other?.id || '' })
   }
 
   async function handleSave() {
     if (!valid || saving) return
     setSaving(true)
 
-    const merged = new Map()
-    rows.forEach(r => {
-      const cur = merged.get(r.categoryId) || { amount: 0, items: [] }
-      cur.amount += Number(r.amount)
-      if (r.items) cur.items.push(r.items)
-      merged.set(r.categoryId, cur)
+    const byCat = new Map()
+    items.forEach(i => {
+      const amt = netOf(i)
+      const cur = byCat.get(i.categoryId) || { amount: 0, list: [] }
+      cur.amount += amt
+      cur.list.push(`${i.name.trim() || 'Item'} ${fmt(amt)}`)
+      byCat.set(i.categoryId, cur)
     })
 
     const base = merchant.trim() ? `${merchant.trim()} (struk)` : 'Struk belanja'
-    const payload = [...merged].map(([category_id, v]) => {
-      const items = includeItems ? v.items.join(', ') : ''
-      return {
-        user_id: user.id,
-        type: 'expense',
-        category_id,
-        amount: v.amount,
-        date,
-        note: (items ? `${base}: ${items}` : base).slice(0, 240),
-      }
-    })
+    const payload = [...byCat].map(([category_id, v]) => ({
+      user_id: user.id,
+      type: 'expense',
+      category_id,
+      amount: v.amount,
+      date,
+      note: (includeItems ? `${base}: ${v.list.join(', ')}` : base).slice(0, 1500),
+    }))
 
     const { error: err } = await supabase.from('transactions').insert(payload)
     setSaving(false)
@@ -253,8 +279,6 @@ export default function ReceiptScanner({ onBack, onSaved }) {
 
   const pick = e => { handleFile(e.target.files?.[0]); e.target.value = '' }
 
-  // Tanpa backdrop/modal sendiri: dirender di dalam modal milik TransactionModal,
-  // jadi berpindah tampilan tidak membuat layar berkedip.
   return (
     <>
       <div className="rs-view" role="group" aria-label="Scan struk belanja">
@@ -264,7 +288,7 @@ export default function ReceiptScanner({ onBack, onSaved }) {
             <div className="rs-sub">
               {step === 'pick' && 'Foto struk, kategori terisi otomatis'}
               {step === 'scanning' && 'Sedang memproses…'}
-              {step === 'review' && 'Periksa hasilnya sebelum disimpan'}
+              {step === 'review' && 'Periksa setiap item sebelum disimpan'}
             </div>
           </div>
           <button type="button" className="btn btn-icon btn-ghost" onClick={requestClose} aria-label="Tutup" disabled={saving}><X size={16} /></button>
@@ -294,7 +318,7 @@ export default function ReceiptScanner({ onBack, onSaved }) {
 
             <div className="rs-note">
               <ShieldCheck size={14} />
-              <span>Foto hanya dikirim untuk dibaca AI dan tidak disimpan. Yang tersimpan hanya total per kategori.</span>
+              <span>Foto hanya dikirim untuk dibaca AI dan tidak disimpan. Yang tersimpan hanya total per kategori beserta daftar itemnya.</span>
             </div>
             <button type="button" className="btn btn-ghost rs-full" onClick={onBack}>Input manual saja</button>
           </div>
@@ -334,77 +358,117 @@ export default function ReceiptScanner({ onBack, onSaved }) {
             </div>
 
             <div className="rs-section">
-              <span>Dibagi ke kategori</span>
-              <span className="rs-count">{rows.length}</span>
+              <span>Rincian per kategori</span>
+              <span className="rs-count">{items.length} item</span>
             </div>
 
             {barData.length > 0 && (
               <div className="rs-bar" aria-hidden="true">
-                {barData.map(b => <span key={b.key} style={{ flex: b.amount, background: b.color }} title={b.name} />)}
+                {barData.map(g => <span key={g.id} style={{ flex: g.total, background: g.cat?.color || '#6b7280' }} title={g.cat?.name} />)}
               </div>
             )}
 
-            <div className="rs-rows">
-              {rows.map(r => (
-                <div key={r.key} className="rs-row">
-                  <Select
-                    className="rs-row-sel"
-                    value={r.categoryId}
-                    onChange={v => updateRow(r.key, { categoryId: v })}
-                    options={catOptions}
-                    leftIcon={Tag}
-                    placeholder="Pilih kategori"
-                    title="Pilih Kategori"
-                  />
-                  <div className="has-ico rs-row-amt">
-                    <input
-                      className="form-input"
-                      type="text" inputMode="numeric" placeholder="0"
-                      value={fmt(r.amount)}
-                      onChange={e => updateRow(r.key, { amount: e.target.value.replace(/\D/g, '') })}
-                      aria-label="Jumlah"
-                    />
-                    <Wallet size={17} className="field-ico" />
+            <div className="rs-groups">
+              {groups.map(g => (
+                <div key={g.id || 'none'} className={`rs-group${g.id ? '' : ' is-none'}`}>
+                  <div className="rs-group-head">
+                    <span className="rs-group-ico" style={{ background: `${g.cat?.color || '#6b7280'}20` }}>
+                      <CategoryIcon icon={g.cat?.icon || 'Package'} size={16} color={g.cat?.color || 'var(--text-muted)'} />
+                    </span>
+                    <span className="rs-group-name">{g.cat?.name || 'Belum dipilih kategorinya'}</span>
+                    <span className="rs-group-count">{g.items.length} item</span>
+                    <strong className="rs-group-total">{formatRupiah(g.total)}</strong>
                   </div>
-                  <button type="button" className="btn btn-icon btn-danger rs-row-del" onClick={() => removeRow(r.key)} aria-label="Hapus baris">
-                    <Trash2 size={14} />
-                  </button>
-                  {r.items && <div className="rs-row-items">{r.items}</div>}
+                  {g.discount > 0 && (
+                    <div className="rs-group-sub">
+                      Sebelum diskon {formatRupiah(g.gross)} · Diskon <b>-{formatRupiah(g.discount)}</b>
+                    </div>
+                  )}
+                  <div className="rs-items">
+                    {g.items.map((it, idx) => (
+                      <div key={it.key} className="rs-item">
+                        <div className="rs-item-main">
+                          <input
+                            className="rs-item-name"
+                            value={it.name}
+                            onChange={e => updateItem(it.key, { name: e.target.value })}
+                            placeholder="Nama item"
+                            maxLength={50}
+                            aria-label={`Nama item ${idx + 1}`}
+                          />
+                          {it.discount > 0 && (
+                            <div className="rs-item-calc">
+                              {formatRupiah(it.price)} <b>- diskon {formatRupiah(it.discount)}</b>
+                            </div>
+                          )}
+                        </div>
+                        <input
+                          className="rs-item-amt"
+                          type="text" inputMode="numeric" placeholder="0"
+                          value={fmt(netOf(it))}
+                          onChange={e => setNet(it, e.target.value)}
+                          aria-label="Harga bersih"
+                        />
+                        <Select
+                          size="sm"
+                          className="rs-item-sel"
+                          value={it.categoryId}
+                          onChange={v => updateItem(it.key, { categoryId: v })}
+                          options={catOptions}
+                          placeholder="Pilih kategori"
+                          title="Pindah ke kategori"
+                        />
+                        <button type="button" className="rs-item-del" onClick={() => removeItem(it.key)} aria-label="Hapus item">
+                          <Trash2 size={14} />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
                 </div>
               ))}
-              {rows.length === 0 && <div className="rs-empty">Belum ada baris. Tambahkan kategori di bawah.</div>}
+              {items.length === 0 && <div className="rs-empty">Belum ada item. Tambahkan di bawah.</div>}
             </div>
 
-            <button type="button" className="rs-add" onClick={addRow}><Plus size={14} /> Tambah kategori</button>
+            <button type="button" className="rs-add" onClick={() => addItem()}><Plus size={14} /> Tambah item</button>
 
             <div className={`rs-sum${diff === 0 ? ' is-ok' : ' is-off'}`}>
               <div className="rs-sum-line"><span>Total struk</span><strong>{formatRupiah(strukTotal)}</strong></div>
-              <div className="rs-sum-line"><span>Dibagi ke kategori</span><strong>{formatRupiah(sum)}</strong></div>
+              <div className="rs-sum-line"><span>Jumlah semua item</span><strong>{formatRupiah(sum)}</strong></div>
+              {itemCount && (
+                <div className="rs-sum-line">
+                  <span>Item di struk / terbaca</span>
+                  <strong>{itemCount} / {items.length}</strong>
+                </div>
+              )}
               <div className="rs-sum-status">
                 {diff === 0 ? (
-                  <><CheckCircle size={14} /> Sesuai total struk</>
+                  <><CheckCircle size={14} /> Jumlah item sesuai total struk</>
                 ) : (
                   <>
                     <AlertTriangle size={14} />
-                    <span>Selisih {diff > 0 ? '+' : '-'}{formatRupiah(Math.abs(diff))} dari total struk</span>
-                    <button type="button" className="rs-link" onClick={matchTotal}>Sesuaikan</button>
+                    <span>
+                      {diff > 0
+                        ? `Masih kurang ${formatRupiah(diff)} dari total struk. Mungkin ada item terlewat.`
+                        : `Lebih ${formatRupiah(Math.abs(diff))} dari total struk. Periksa harga atau diskon.`}
+                    </span>
+                    {diff > 0 && <button type="button" className="rs-link" onClick={addDiffAsItem}>Tambah selisih</button>}
                   </>
                 )}
               </div>
-              {adjusted && diff === 0 && (
-                <div className="rs-sum-hint">Jumlah item disesuaikan dengan total akhir (pajak, diskon, atau biaya layanan).</div>
+              {itemCount && itemCount !== items.length && (
+                <div className="rs-sum-hint">Struk mencatat {itemCount} item, terbaca {items.length} baris. Angka bisa berbeda jika ada barang dengan qty lebih dari 1.</div>
               )}
             </div>
 
             <label className="rs-check">
               <input type="checkbox" checked={includeItems} onChange={e => setIncludeItems(e.target.checked)} />
-              <span>Tulis nama item di catatan transaksi</span>
+              <span>Tulis rincian item (nama + harga) di catatan transaksi</span>
             </label>
 
             <div className="rs-actions">
               <button type="button" className="btn btn-ghost" onClick={retake} disabled={saving}><RotateCcw size={14} /> Foto ulang</button>
               <button type="button" className="btn btn-primary" onClick={handleSave} disabled={!valid || saving}>
-                {saving ? 'Menyimpan...' : `Simpan ${new Set(rows.map(r => r.categoryId)).size} transaksi`}
+                {saving ? 'Menyimpan...' : `Simpan ${groups.length} transaksi`}
               </button>
             </div>
           </div>

@@ -1,20 +1,20 @@
 // Vercel Serverless Function — POST /api/scan-receipt
-// Membaca foto struk dengan Gemini, lalu mengembalikan total per kategori.
+// AI hanya MEMBACA baris struk (nama, harga, diskon, kategori).
+// Penjumlahan per kategori dan pencocokan total dilakukan di kode, bukan oleh AI.
 //
 // Environment variable (Vercel → Settings → Environment Variables):
 //   GEMINI_API_KEY   (wajib)  kunci dari https://aistudio.google.com/apikey
 //   GEMINI_MODEL     (opsional) paksa model tertentu, dicoba paling dulu
-// VITE_SUPABASE_URL & VITE_SUPABASE_ANON_KEY sudah ada, dipakai ulang untuk cek login.
 
-export const config = { maxDuration: 30 }
+export const config = { maxDuration: 60 }
 
 const SUPABASE_URL = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL
 const SUPABASE_KEY = process.env.SUPABASE_ANON_KEY || process.env.VITE_SUPABASE_ANON_KEY
-// Model lama (2.5) sudah dipensiunkan Google. Jika semua gagal 404, server mencari model Flash yang tersedia sendiri.
 const PREFERRED = [...new Set([process.env.GEMINI_MODEL, 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-3.5-flash'].filter(Boolean))]
 const GEMINI_BASE = 'https://generativelanguage.googleapis.com/v1beta'
 const ALLOWED_MIME = ['image/jpeg', 'image/png', 'image/webp']
 const MAX_BASE64 = 4_000_000
+const TIMEOUT_MS = 55000
 
 const SCHEMA = {
   type: 'OBJECT',
@@ -22,21 +22,23 @@ const SCHEMA = {
     is_receipt: { type: 'BOOLEAN' },
     merchant: { type: 'STRING' },
     date: { type: 'STRING', nullable: true },
-    total: { type: 'NUMBER' },
-    allocations: {
+    item_count: { type: 'INTEGER', nullable: true },
+    items: {
       type: 'ARRAY',
       items: {
         type: 'OBJECT',
         properties: {
+          name: { type: 'STRING' },
           category_id: { type: 'STRING' },
-          subtotal: { type: 'NUMBER' },
-          items: { type: 'ARRAY', items: { type: 'STRING' } },
+          price: { type: 'NUMBER' },
+          discount: { type: 'NUMBER' },
         },
-        required: ['category_id', 'subtotal', 'items'],
+        required: ['name', 'category_id', 'price', 'discount'],
       },
     },
+    total: { type: 'NUMBER' },
   },
-  required: ['is_receipt', 'merchant', 'total', 'allocations'],
+  required: ['is_receipt', 'merchant', 'total', 'items'],
 }
 
 function buildPrompt(categories) {
@@ -44,31 +46,23 @@ function buildPrompt(categories) {
   return `Kamu asisten pencatat keuangan rumah tangga di Indonesia. Gambar adalah foto struk/nota belanja.
 
 Tugas:
-1. Tentukan apakah gambar benar-benar struk/nota/bon pembelian (is_receipt).
-2. Baca nama toko (merchant), tanggal transaksi (date, format YYYY-MM-DD, null bila tidak terbaca), dan TOTAL AKHIR yang dibayar (total, rupiah bulat, setelah pajak/diskon/biaya layanan).
-3. Kelompokkan SEMUA item ke kategori dari daftar di bawah. Untuk setiap kategori yang dipakai, jumlahkan harga item-itemnya (subtotal, rupiah bulat) dan tuliskan maksimal 6 nama item utama (items, singkat, bahasa Indonesia).
+1. is_receipt: apakah gambar benar-benar struk/nota pembelian.
+2. merchant (nama toko), date (YYYY-MM-DD, null bila tidak terbaca; "06-12-26" berarti 2026-12-06), total (TOTAL AKHIR yang dibayar, lihat baris "Sub Total"/"Total"/"Pembayaran", bilangan bulat rupiah), item_count (angka pada baris "Total Item" bila tercetak, selain itu null).
+3. Tulis SETIAP baris barang di struk sebagai satu entri pada items, berurutan seperti di struk. JANGAN digabung, JANGAN dilewati, termasuk barang yang namanya atau harganya sama.
+   - name: nama barang yang mudah dibaca, singkatan diperluas (mis. "BIORE B/F P/MILD8" -> "Biore Body Foam", "365 KANTONG SMPH2" -> "Kantong Sampah"), maks 40 karakter.
+   - price: angka di kolom TOTAL (paling kanan) pada baris barang itu, BUKAN kolom HARGA satuan. Untuk barang timbangan (kolom QTY berisi berat seperti 598 atau 842), tetap pakai kolom TOTAL.
+   - discount: potongan khusus untuk barang itu, yaitu baris tepat di bawahnya yang bertuliskan HEMAT/DISKON/POTONGAN/PROMO dengan nilai minus. Tulis sebagai angka positif. 0 bila tidak ada.
+   - category_id: id dari daftar kategori di bawah.
 
 Aturan:
+- Baris ringkasan di bagian bawah (Hemat Produk, Hemat Member, Total Hemat, Total Item, BTKP, BKP, DPP, PPN, tunai, kembalian, pembayaran) BUKAN barang. Diskon pada ringkasan itu sudah tercatat di baris HEMAT per barang, jadi JANGAN dikurangkan lagi.
+- Pemisah ribuan bisa titik atau koma ("42,990" = 42990, "12.500" = 12500). Keluarkan bilangan bulat tanpa pemisah.
+- Pemeriksaan wajib sebelum menjawab: jumlah semua (price - discount) harus sama dengan total. Jika tidak sama, baca ulang baris yang meragukan.
 - category_id HARUS salah satu id dari daftar. Jangan membuat id baru.
-- Pilih kategori yang paling cocok dengan namanya. Umumnya: makanan, minuman, bahan makanan, camilan -> kategori makan/minum; obat, vitamin, alat kesehatan -> kategori kesehatan; sabun, detergen, perlengkapan rumah, peralatan, pakaian -> kategori belanja; pulsa/listrik/internet -> tagihan. Bila tidak ada yang cocok, pakai kategori "Lainnya" jika tersedia.
-- Angka di struk Indonesia memakai titik sebagai pemisah ribuan ("12.500" = 12500) dan koma untuk desimal. Keluarkan angka murni tanpa pemisah.
-- Diskon pada item dikurangkan dari subtotal kategorinya. Jangan menghitung baris subtotal/total/tunai/kembalian sebagai item.
-- Jangan buat satu entri per item; gabungkan menjadi satu entri per kategori.
+- Panduan kategori: sayur, buah, daging, ikan, ayam, bumbu, minyak, makanan, minuman, camilan -> kategori makan/minum; obat, vitamin -> kesehatan; sabun mandi, shampoo, pasta gigi, tisu, kantong sampah, pembersih, deterjen, perlengkapan rumah, pakaian -> kategori belanja; pulsa/listrik/internet -> tagihan. Bila tidak ada yang cocok, pakai "Lainnya" jika tersedia.
 
 Daftar kategori:
 ${list}`
-}
-
-// Skala nilai agar jumlahnya persis = target (metode sisa terbesar)
-function scaleTo(values, target) {
-  const sum = values.reduce((a, b) => a + b, 0)
-  if (sum === target || sum <= 0) return values
-  const raw = values.map(v => (v * target) / sum)
-  const out = raw.map(Math.floor)
-  let rem = target - out.reduce((a, b) => a + b, 0)
-  const order = raw.map((r, i) => [r - out[i], i]).sort((a, b) => b[0] - a[0])
-  for (let k = 0; rem > 0 && order.length; k++, rem--) out[order[k % order.length][1]]++
-  return out
 }
 
 async function verifyUser(token) {
@@ -106,6 +100,31 @@ async function callGemini(model, apiKey, body, signal) {
   })
 }
 
+// Bersihkan hasil AI dan hitung jumlahnya di sini (bukan oleh AI)
+function readItems(parsed, validIds) {
+  const items = []
+  for (const it of Array.isArray(parsed?.items) ? parsed.items : []) {
+    if (!it) continue
+    const price = Math.round(Number(it.price))
+    if (!Number.isFinite(price) || price <= 0) continue
+    let discount = Math.abs(Math.round(Number(it.discount) || 0))
+    if (!Number.isFinite(discount) || discount >= price) discount = 0
+    items.push({
+      name: String(it.name || '').trim().slice(0, 50) || 'Item',
+      category_id: validIds.has(it.category_id) ? it.category_id : '', // kosong = user yang memilih
+      price,
+      discount,
+      amount: price - discount,
+    })
+  }
+  return { items, sum: items.reduce((s, i) => s + i.amount, 0) }
+}
+
+const readTotal = p => {
+  const t = Math.round(Number(p?.total))
+  return Number.isFinite(t) && t > 0 ? t : 0
+}
+
 export default async function handler(req, res) {
   if (req.method !== 'POST') {
     res.setHeader('Allow', 'POST')
@@ -133,107 +152,112 @@ export default async function handler(req, res) {
     .map(c => ({ id: c.id, name: c.name.slice(0, 40) }))
   const validIds = new Set(cats.map(c => c.id))
 
-  const body = {
-    contents: [{ parts: [{ text: buildPrompt(cats) }, { inline_data: { mime_type: mime, data: image } }] }],
-    generationConfig: { temperature: 0, responseMimeType: 'application/json', responseSchema: SCHEMA },
-  }
+  const firstContents = [{
+    role: 'user',
+    parts: [{ text: buildPrompt(cats) }, { inline_data: { mime_type: mime, data: image } }],
+  }]
+  const genCfg = { temperature: 0, responseMimeType: 'application/json', responseSchema: SCHEMA }
 
   const ctrl = new AbortController()
-  const timer = setTimeout(() => ctrl.abort(), 25000)
-  const tried = new Set()
-  let parsed = null
-  let usedModel = null
-  let lastStatus = 0
-  let lastMsg = ''
-  let keyRejected = false
+  const timer = setTimeout(() => ctrl.abort(), TIMEOUT_MS)
+  const failed = new Set()
+  const st = { status: 0, msg: '', keyRejected: false }
 
-  async function attempt(models) {
+  async function ask(contents, models) {
     for (const model of models) {
-      if (tried.has(model)) continue
-      tried.add(model)
+      if (failed.has(model)) continue
       let r
-      try { r = await callGemini(model, apiKey, body, ctrl.signal) }
+      try { r = await callGemini(model, apiKey, { contents, generationConfig: genCfg }, ctrl.signal) }
       catch (e) {
-        if (e.name === 'AbortError') return
-        lastStatus = 503; lastMsg = String(e.message); continue
+        if (e.name === 'AbortError') return null
+        st.status = 503; st.msg = String(e.message); failed.add(model); continue
       }
-      lastStatus = r.status
+      st.status = r.status
       if (!r.ok) {
-        lastMsg = (await r.text().catch(() => '')).slice(0, 400)
-        console.error('[scan-receipt]', model, r.status, lastMsg)
-        if (r.status === 401 || r.status === 403 || /API key not valid|API_KEY_INVALID/i.test(lastMsg)) { keyRejected = true; return }
-        continue // 404 (model pensiun), 429, 5xx, atau 400 khusus model: coba model berikutnya
+        st.msg = (await r.text().catch(() => '')).slice(0, 400)
+        console.error('[scan-receipt]', model, r.status, st.msg)
+        if (r.status === 401 || r.status === 403 || /API key not valid|API_KEY_INVALID/i.test(st.msg)) { st.keyRejected = true; return null }
+        failed.add(model)
+        continue
       }
       const data = await r.json().catch(() => null)
       const text = data?.candidates?.[0]?.content?.parts?.map(p => p.text || '').join('') || ''
-      try { parsed = JSON.parse(text); usedModel = model; return }
+      try { return { parsed: JSON.parse(text), model } }
       catch {
-        lastStatus = 502
-        lastMsg = data?.promptFeedback?.blockReason ? `Diblokir: ${data.promptFeedback.blockReason}` : 'Respons AI bukan JSON'
-        console.error('[scan-receipt]', model, lastMsg)
+        st.status = 502
+        st.msg = data?.promptFeedback?.blockReason ? `Diblokir: ${data.promptFeedback.blockReason}` : 'Respons AI bukan JSON'
+        console.error('[scan-receipt]', model, st.msg)
+        failed.add(model)
       }
     }
+    return null
   }
 
+  let result = null
+  let read = { items: [], sum: 0 }
+  let total = 0
+
   try {
-    await attempt(PREFERRED)
-    if (!parsed && !keyRejected && !ctrl.signal.aborted && lastStatus !== 429) {
-      await attempt(await discoverModels(apiKey, ctrl.signal))
+    result = await ask(firstContents, PREFERRED)
+    if (!result && !st.keyRejected && !ctrl.signal.aborted && st.status !== 429) {
+      result = await ask(firstContents, await discoverModels(apiKey, ctrl.signal))
+    }
+
+    if (result?.parsed?.is_receipt) {
+      read = readItems(result.parsed, validIds)
+      total = readTotal(result.parsed)
+
+      // Jumlah item tidak cocok dengan total struk -> minta AI memeriksa ulang (1x)
+      if (read.items.length && total && read.sum !== total && !ctrl.signal.aborted) {
+        const diff = total - read.sum
+        const retryContents = [
+          ...firstContents,
+          { role: 'model', parts: [{ text: JSON.stringify(result.parsed) }] },
+          {
+            role: 'user',
+            parts: [{
+              text: `Penjumlahan (price - discount) semua item = ${read.sum}, sedangkan total struk = ${total} (selisih ${diff > 0 ? '+' : ''}${diff}). Periksa ulang gambar dan perbaiki: barang yang terlewat, harga yang salah baca (pakai kolom TOTAL, bukan HARGA satuan), diskon HEMAT yang belum dikurangkan atau terhitung dua kali, dan nilai total itu sendiri. Kembalikan JSON lengkap yang sudah diperbaiki.`,
+            }],
+          },
+        ]
+        const r2 = await ask(retryContents, [result.model])
+        if (r2?.parsed?.is_receipt) {
+          const read2 = readItems(r2.parsed, validIds)
+          const total2 = readTotal(r2.parsed) || total
+          if (read2.items.length && Math.abs(total2 - read2.sum) < Math.abs(total - read.sum)) {
+            result = r2; read = read2; total = total2
+          }
+        }
+      }
     }
   } finally { clearTimeout(timer) }
 
-  if (!parsed) {
-    if (keyRejected) return res.status(500).json({ error: 'API key Gemini ditolak. Periksa nilai GEMINI_API_KEY di Vercel lalu Redeploy.', detail: `${lastStatus}: ${lastMsg}` })
-    if (lastStatus === 429) return res.status(429).json({ error: 'Kuota AI gratis sedang penuh. Coba lagi sebentar, atau besok.', detail: lastMsg })
+  if (!result) {
+    if (st.keyRejected) return res.status(500).json({ error: 'API key Gemini ditolak. Periksa nilai GEMINI_API_KEY di Vercel lalu Redeploy.', detail: `${st.status}: ${st.msg}` })
+    if (st.status === 429) return res.status(429).json({ error: 'Kuota AI gratis sedang penuh. Coba lagi sebentar, atau besok.', detail: st.msg })
     if (ctrl.signal.aborted) return res.status(504).json({ error: 'Pemindaian terlalu lama. Coba lagi dengan foto yang lebih jelas.' })
     return res.status(502).json({
       error: 'AI belum bisa membaca struk ini. Coba foto ulang atau input manual.',
-      detail: `${lastStatus}: ${lastMsg}`,
+      detail: `${st.status}: ${st.msg}`,
     })
   }
 
-  if (!parsed.is_receipt) {
+  if (!result.parsed.is_receipt) {
     return res.status(422).json({ error: 'Gambar tidak terlihat seperti struk belanja. Coba foto yang lebih jelas.' })
   }
-
-  // Gabung duplikat & buang yang tidak valid
-  const merged = new Map()
-  for (const a of parsed.allocations || []) {
-    if (!validIds.has(a.category_id)) continue
-    const sub = Math.round(Number(a.subtotal))
-    if (!Number.isFinite(sub) || sub <= 0) continue
-    const cur = merged.get(a.category_id) || { subtotal: 0, items: [] }
-    cur.subtotal += sub
-    cur.items.push(...(Array.isArray(a.items) ? a.items : []))
-    merged.set(a.category_id, cur)
-  }
-  if (merged.size === 0) {
-    return res.status(422).json({ error: 'Tidak ada item yang bisa dikelompokkan. Coba foto ulang atau input manual.' })
+  if (read.items.length === 0) {
+    return res.status(422).json({ error: 'Tidak ada item yang bisa dibaca. Coba foto ulang atau input manual.' })
   }
 
-  const entries = [...merged.entries()]
-  const subs = entries.map(([, v]) => v.subtotal)
-  const sumSub = subs.reduce((a, b) => a + b, 0)
-  const total = Math.round(Number(parsed.total))
-  const target = Number.isFinite(total) && total > 0 ? total : sumSub
-  const amounts = scaleTo(subs, target)
-
-  const allocations = entries
-    .map(([category_id, v], i) => ({
-      category_id,
-      amount: amounts[i],
-      items: [...new Set(v.items.map(s => String(s).trim().slice(0, 40)).filter(Boolean))].slice(0, 6).join(', '),
-    }))
-    .filter(a => a.amount > 0)
-
-  const date = typeof parsed.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(parsed.date) ? parsed.date : null
+  const date = typeof result.parsed.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(result.parsed.date) ? result.parsed.date : null
+  const ic = Number(result.parsed.item_count)
 
   return res.status(200).json({
-    merchant: String(parsed.merchant || '').trim().slice(0, 60),
+    merchant: String(result.parsed.merchant || '').trim().slice(0, 60),
     date,
-    total: target,
-    adjusted: sumSub !== target,
-    allocations,
-    model: usedModel,
+    total: total || read.sum,
+    itemCount: Number.isInteger(ic) && ic > 0 ? ic : null,
+    items: read.items, // { name, category_id, price, discount, amount }
+    model: result.model,
   })
 }
