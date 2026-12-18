@@ -1503,3 +1503,26 @@ select.form-input {
 /* Baris dengan catatan terpotong bisa diketuk untuk melihat teks lengkap */
 .tx-item.is-cut { cursor: pointer; -webkit-tap-highlight-color: transparent; }
 .tx-item.is-cut:active { background: var(--bg-card2); }
+
+/* ══════════════════════════════════════════
+   KUNCI SCROLL HALAMAN saat modal / popup / sheet terbuka
+   Mencakup: .modal-backdrop (semua modal & konfirmasi), .sel-layer (bottom sheet
+   Select/DatePicker/MonthNav/ColorPicker), .sel-pop (popover desktop),
+   .export-panel (menu export), .rs-zoom (zoom foto struk)
+══════════════════════════════════════════ */
+body:has(.modal-backdrop, .sel-layer, .sel-pop, .export-panel, .rs-zoom) {
+  overflow: hidden;
+}
+
+/* Sisakan ruang scrollbar supaya layout tidak bergeser saat scrollbar hilang */
+html { scrollbar-gutter: stable; }
+
+/* Backdrop tidak boleh meneruskan gesture scroll ke halaman */
+.modal-backdrop,
+.sel-backdrop,
+.export-backdrop,
+.rs-zoom { overscroll-behavior: contain; }
+
+.sel-backdrop,
+.export-backdrop,
+.rs-zoom { touch-action: none; }

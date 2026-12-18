@@ -1,4 +1,5 @@
-import { Routes, Route, Navigate } from 'react-router-dom'
+import { Routes, Route, Navigate, useLocation } from 'react-router-dom'
+import { useState, useEffect, useLayoutEffect } from 'react'
 import { useAuth } from './contexts/AuthContext'
 import { ToastProvider } from './contexts/ToastContext'
 import { ConfirmProvider } from './contexts/ConfirmContext'
@@ -11,7 +12,6 @@ import Budget from './pages/Budget'
 import Reports from './pages/Reports'
 import Goals from './pages/Goals'
 import Recurring from './pages/Recurring'
-import { useState, useEffect } from 'react'
 import Splash from './components/Splash'
 
 function PrivateRoute({ children }) {
@@ -27,6 +27,22 @@ function PrivateRoute({ children }) {
 
 const SPLASH_MIN_MS = 1000   // lama minimal splash tampil
 const SPLASH_FADE_MS = 500   // harus sama dengan transisi di CSS
+
+function ScrollToTop() {
+  const { pathname } = useLocation()
+
+  useEffect(() => {
+    if ('scrollRestoration' in window.history) window.history.scrollRestoration = 'manual'
+  }, [])
+
+  useLayoutEffect(() => {
+    window.scrollTo(0, 0)
+    document.documentElement.scrollTop = 0
+    document.body.scrollTop = 0
+  }, [pathname])
+
+  return null
+}
 
 export default function App() {
   const { loading } = useAuth()
@@ -49,6 +65,7 @@ export default function App() {
   return (
     <ToastProvider>
       <ConfirmProvider>
+        <ScrollToTop />
         <Routes>
           <Route path="/auth" element={<AuthPage />} />
           <Route path="/" element={
